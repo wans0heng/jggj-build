@@ -5,57 +5,63 @@ on: workflow_dispatch
 permissions:
   contents: read
 
+concurrency:
+  group: build-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout public repo
-          uses: actions/checkout@v4
+        uses: actions/checkout@v4
 
       - name: Checkout private repo
         uses: actions/checkout@v4
         with:
           repository: wans0heng/jggj
-          ref: main
+          ref: zx-android-server-standalone
           path: private-src
           token: ${{ secrets.PRIVATE_REPO_TOKEN }}
 
-      - name: Set up JDK 17
+      - name: Unzip resource update
+        run: |
+          cd private-src
+          unzip zx-android-server-integration-resource-update-v8.zip
+
+      - name: Assert required project files exist
+        run: |
+          test -f private-src/zx-android-server-app/zx-android-server-app.csproj
+          test -f private-src/ZxGame/ZxGame.csproj
+          test -f private-src/ZxProtocol/ZxProtocol.csproj
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run TcpFrameCodec tests
+        run: |
+          dotnet run --project private-src/tests/TcpFrameCodec.Tests/TcpFrameCodec.Tests.csproj -c Release
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Gradle 8.9
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.9
-
-      - name: Generate ephemeral keystore
+      - name: Install Android workload
         run: |
-          cd private-src/android-test-server
-          mkdir -p signing
-          KEYSTORE_PASSWORD=$(openssl rand -hex 24)
-          keytool -genkeypair -v \
-            -keystore signing/release-keystore.keystore \
-            -keyalg RSA -keysize 2048 \
-            -alias zxgl-testserver \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -keypass "$KEYSTORE_PASSWORD" \
-            -dname "CN=zxgl-testserver, OU=Test, O=Test, L=Test, S=Test, C=US" \
-            -validity 365
-          echo "ZX_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
-          echo "ZX_KEY_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
-          echo "ZX_KEY_ALIAS=zxgl-testserver" >> $GITHUB_ENV
+          dotnet workload install android
 
-      - name: Build with Gradle
+      - name: Build and publish app
         run: |
-          cd private-src/android-test-server
-          gradle assembleDebug
+          dotnet restore private-src/zx-android-server-app/zx-android-server-app.csproj
+          dotnet publish private-src/zx-android-server-app/zx-android-server-app.csproj -c Release -f net10.0-android -p:AndroidPackageFormat=apk -r android-arm64
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: jggj-arm64-test-server-apk
-          path: private-src/android-test-server/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 7
+          name: jggj-arm64-apk
+          path: private-src/zx-android-server-app/bin/Release/net10.0-android/android-arm64/publish/*.apk
+          retention-days: 14
